@@ -9,7 +9,7 @@ import (
 	"net/http"
 )
 
-//go:embed web/index.html web/protocol.js
+//go:embed web/index.html web/protocol.js web/gate.js
 var files embed.FS
 
 func main() {
