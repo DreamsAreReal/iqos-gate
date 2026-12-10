@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IQOS gate</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 15px/1.45 -apple-system, system-ui, sans-serif; margin: 0; padding: 20px; background: #101012; color: #eee; max-width: 640px; }
+  h1 { font-size: 20px; margin: 0 0 14px; }
+  .card { background: #1b1b1f; border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .stat { flex: 1 1 120px; }
+  .stat b { display: block; font-size: 28px; }
+  .muted { color: #8a8a93; font-size: 13px; }
+  button { font: inherit; padding: 10px 16px; border: 0; border-radius: 10px; background: #2d6cdf; color: #fff; cursor: pointer; }
+  button:disabled { background: #34343a; color: #777; cursor: default; }
+  button.green { background: #24924f; }
+  button.red { background: #b8382c; }
+  input { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid #333; background: #0d0d0f; color: #eee; width: 90px; }
+  #lockBadge.locked { color: #ff7a6b; }
+  #lockBadge.free { color: #6fdc8c; }
+  #challenge { display: none; }
+  #log { font: 12px/1.35 ui-monospace, Menlo, monospace; background: #000; padding: 10px; border-radius: 8px; max-height: 200px; overflow: auto; white-space: pre-wrap; }
+  details summary { cursor: pointer; color: #8a8a93; }
+</style>
+</head>
+<body>
+<h1>IQOS gate</h1>
+
+<div class="card">
+  <div class="row" style="align-items:center; justify-content:space-between">
+    <div>Устройство: <span id="devName" class="muted">не подключено</span></div>
+    <button id="pair">Подключить IQOS</button>
+  </div>
+  <div style="margin-top:8px">Статус: <b id="lockBadge">—</b></div>
+</div>
+
+<div class="card">
+  <div class="row">
+    <div class="stat">Сегодня<b id="today">—</b><span class="muted">из лимита <span id="limitView">—</span></span></div>
+    <div class="stat">Попыток при блоке<b id="blocked">—</b><span class="muted">за сегодня</span></div>
+    <div class="stat">Всего стиков<b id="total">—</b><span class="muted">за жизнь устройства</span></div>
+  </div>
+</div>
+
+<div class="card">
+  <button id="want" class="green" disabled>Хочу покурить</button>
+  <div id="challenge" style="margin-top:12px">
+    <div id="task" style="font-size:20px; margin-bottom:8px"></div>
+    <div class="row" style="align-items:center">
+      <input id="answer" inputmode="numeric" autocomplete="off">
+      <button id="check">Ответить</button>
+      <span id="timer" class="muted"></span>
+    </div>
+    <div id="verdict" class="muted" style="margin-top:6px"></div>
+  </div>
+</div>
+
+<div class="card">
+  <details>
+    <summary>Настройки и сервис</summary>
+    <div style="margin-top:10px" class="row">
+      <label>Лимит в день <input id="limit" type="number" min="1" max="100"></label>
+      <label><input id="autoLock" type="checkbox" style="width:auto"> блокировать при подключении</label>
+    </div>
+    <div style="margin-top:10px" class="row">
+      <button id="lockNow" class="red" disabled>Заблокировать</button>
+      <button id="unlockNow" disabled>Разблокировать без задания</button>
+      <button id="refresh" disabled>Обновить</button>
+    </div>
+    <div style="margin-top:10px" id="log"></div>
+  </details>
+</div>
+
+<script type="module">
+import { Client, PRODUCT_ID, VENDOR_ID } from "./protocol.js";
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set: (k, v) => localStorage.setItem(k, JSON.stringify(v)),
+};
+const dayKey = () => new Date().toLocaleDateString("sv-SE");
+
+let client = null;
+let counters = null;
+
+function log(msg) {
+  const el = $("log");
+  el.textContent += `${new Date().toLocaleTimeString()}  ${msg}\n`;
+  el.scrollTop = el.scrollHeight;
+}
+
+// Per-day baseline: the first reading of the day. Sticks smoked while unplugged are
+// attributed to the day of the next reading.
+function todayStats(c) {
+  const days = store.get("days", {});
+  const k = dayKey();
+  if (!days[k]) {
+    days[k] = { sticks: c.sticks, attempts: c.attempts };
+    store.set("days", days);
+  }
+  const base = days[k];
+  const sticks = c.sticks - base.sticks;
+  return { sticks, blocked: (c.attempts - base.attempts) - sticks };
+}
+
+function render(lock) {
+  const limit = store.get("limit", 30);
+  $("limitView").textContent = limit;
+  if (lock) {
+    $("lockBadge").textContent = lock.locked ? "заблокирован" : "разблокирован";
+    $("lockBadge").className = lock.locked ? "locked" : "free";
+  }
+  if (counters) {
+    const t = todayStats(counters);
+    $("today").textContent = t.sticks;
+    $("blocked").textContent = t.blocked;
+    $("total").textContent = counters.sticks;
+  }
+  for (const id of ["want", "lockNow", "unlockNow", "refresh"]) $(id).disabled = !client;
+}
+
+async function refresh() {
+  counters = await client.counters();
+  const lock = await client.lockState();
+  render(lock);
+  return lock;
+}
+
+async function attach(device) {
+  if (!device.opened) await device.open();
+  client?.close();
+  client = new Client(device, { log });
+  $("devName").textContent = device.productName;
+  const serial = await client.serial();
+  log(`connected ${device.productName} ${serial}`);
+  const lock = await refresh();
+  if (store.get("autoLock", true) && !lock.locked) {
+    render(await client.setLock(true));
+    log("auto-locked on connect");
+  }
+}
+
+function detach() {
+  client?.close();
+  client = null;
+  $("devName").textContent = "не подключено";
+  $("lockBadge").textContent = "—";
+  render();
+}
+
+// Challenge: harder arithmetic and a longer wait as today's count grows.
+let expected = null;
+let waitUntil = 0;
+function newChallenge() {
+  const limit = store.get("limit", 30);
+  const done = counters ? todayStats(counters).sticks : 0;
+  const level = done / limit;
+  const r = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1));
+  let a, b, text;
+  if (level < 0.5) { a = r(12, 49); b = r(12, 49); expected = a + b; text = `${a} + ${b}`; }
+  else if (level < 1) { a = r(13, 29); b = r(6, 19); expected = a * b; text = `${a} × ${b}`; }
+  else { a = r(23, 79); b = r(11, 29); const c = r(101, 499); expected = a * b - c; text = `${a} × ${b} − ${c}`; }
+  const waitSec = level < 0.5 ? 0 : level < 1 ? 60 : 600;
+  waitUntil = Date.now() + waitSec * 1000;
+  $("task").textContent = `${text} = ?`;
+  $("answer").value = "";
+  $("verdict").textContent = level >= 1 ? `Лимит ${limit} уже выбран. Пример сложнее, пауза 10 минут.` : "";
+  $("challenge").style.display = "block";
+  $("answer").focus();
+}
+
+setInterval(() => {
+  const left = Math.ceil((waitUntil - Date.now()) / 1000);
+  $("timer").textContent = left > 0 ? `разблокировка через ${left} с` : "";
+}, 500);
+
+$("want").onclick = newChallenge;
+$("check").onclick = async () => {
+  if (Number($("answer").value) !== expected) { $("verdict").textContent = "Неверно. Новый пример."; setTimeout(newChallenge, 800); return; }
+  if (Date.now() < waitUntil) { $("verdict").textContent = "Верно. Дождись таймера и нажми ещё раз."; return; }
+  try {
+    render(await client.setLock(false));
+    $("challenge").style.display = "none";
+    log("unlocked after challenge");
+  } catch (e) { $("verdict").textContent = `Ошибка: ${e.message}`; log(`unlock failed: ${e.message}`); }
+};
+$("answer").addEventListener("keydown", (e) => { if (e.key === "Enter") $("check").click(); });
+
+$("pair").onclick = async () => {
+  const [device] = await navigator.hid.requestDevice({ filters: [{ vendorId: VENDOR_ID, productId: PRODUCT_ID }] });
+  if (device) await attach(device).catch((e) => log(`connect failed: ${e.message}`));
+};
+$("lockNow").onclick = async () => render(await client.setLock(true).catch((e) => (log(e.message), undefined)));
+$("unlockNow").onclick = async () => render(await client.setLock(false).catch((e) => (log(e.message), undefined)));
+$("refresh").onclick = () => refresh().catch((e) => log(e.message));
+
+$("limit").value = store.get("limit", 30);
+$("limit").onchange = () => { store.set("limit", Math.max(1, Number($("limit").value) || 30)); render(); };
+$("autoLock").checked = store.get("autoLock", true);
+$("autoLock").onchange = () => store.set("autoLock", $("autoLock").checked);
+
+if (!("hid" in navigator)) {
+  log("WebHID недоступен: открой страницу в Chrome или Edge.");
+} else {
+  navigator.hid.addEventListener("connect", (e) => attach(e.device).catch((err) => log(`connect failed: ${err.message}`)));
+  navigator.hid.addEventListener("disconnect", detach);
+  const [known] = await navigator.hid.getDevices();
+  if (known) await attach(known).catch((e) => log(`connect failed: ${e.message}`));
+}
+render();
+</script>
+</body>
+</html>
