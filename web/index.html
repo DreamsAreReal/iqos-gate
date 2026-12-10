@@ -262,6 +262,7 @@ $("limit").onchange = () => { store.set("limit", Math.max(1, Number($("limit").v
 $("autoLock").checked = store.get("autoLock", true);
 $("autoLock").onchange = () => store.set("autoLock", $("autoLock").checked);
 
+render();
 if (!("hid" in navigator)) {
   log("WebHID недоступен: открой страницу в Chrome или Edge.");
 } else {
@@ -270,7 +271,6 @@ if (!("hid" in navigator)) {
   const [known] = await navigator.hid.getDevices();
   if (known) await attach(known).catch((e) => log(`connect failed: ${e.message}`));
 }
-render();
 </script>
 </body>
 </html>
