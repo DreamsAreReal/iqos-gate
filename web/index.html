@@ -50,10 +50,6 @@
     <button id="leave" disabled>Ухожу</button>
   </div>
   <div id="tripBox" class="muted" style="margin-top:8px"></div>
-  <div id="leaveForm" style="display:none; margin-top:12px" class="row">
-    <label>Беру с собой стиков <input id="allowance" type="number" min="1" max="40"></label>
-    <button id="leaveGo">Дальше</button>
-  </div>
   <div id="challenge" style="margin-top:12px">
     <div id="task" style="font-size:20px; margin-bottom:8px"></div>
     <div class="row" style="align-items:center">
@@ -83,7 +79,7 @@
 
 <script type="module">
 import { Client, PRODUCT_ID, VENDOR_ID } from "./protocol.js";
-import { settleTrip, startTrip, tripSummary, waitSeconds } from "./gate.js";
+import { remainingToday, settleTrip, startTrip, tripSummary, waitSeconds } from "./gate.js";
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -94,7 +90,7 @@ const dayKey = () => new Date().toLocaleDateString("sv-SE");
 
 let client = null;
 let counters = null;
-let pendingTrip = null; // allowance chosen in "Ухожу", applied when the challenge passes
+let pendingTrip = null; // trip allowance from "Ухожу", applied when the challenge passes
 
 function log(msg) {
   const el = $("log");
@@ -138,7 +134,7 @@ function renderTrip(extra = "") {
   const penalty = store.get("penaltySec", 0);
   const lines = [];
   if (extra) lines.push(extra);
-  if (trip) lines.push(`Режим «Ухожу»: взял ${trip.allowance} шт. с ${new Date(trip.startedAt).toLocaleTimeString()}. Подключи IQOS, когда вернёшься.`);
+  if (trip) lines.push(`Режим «Ухожу» с ${new Date(trip.startedAt).toLocaleTimeString()}: можно ${trip.allowance} шт. до дневного лимита. Подключи IQOS, когда вернёшься.`);
   if (penalty > 0) lines.push(`Штраф: +${Math.round(penalty / 60)} мин к следующей разблокировке.`);
   $("tripBox").textContent = lines.join("\n");
   $("tripBox").style.whiteSpace = "pre-line";
@@ -204,7 +200,7 @@ function newChallenge() {
   $("task").textContent = `${text} = ?`;
   $("answer").value = "";
   const notes = [];
-  if (pendingTrip) notes.push(`Ухожу с ${pendingTrip} шт.`);
+  if (pendingTrip !== null) notes.push(`Ухожу: вне дома можно ${pendingTrip} шт., остаток дневного лимита.`);
   if (level >= 1) notes.push(`Лимит ${limit} уже выбран: пример сложнее, пауза 10 минут.`);
   if (penaltySec > 0) notes.push(`Штраф за перерасход: +${Math.round(penaltySec / 60)} мин.`);
   $("verdict").textContent = notes.join(" ");
@@ -217,27 +213,18 @@ setInterval(() => {
   $("timer").textContent = left > 0 ? `разблокировка через ${left} с` : "";
 }, 500);
 
-$("want").onclick = () => { pendingTrip = null; $("leaveForm").style.display = "none"; newChallenge(); };
+$("want").onclick = () => { pendingTrip = null; newChallenge(); };
 $("leave").onclick = () => {
-  const limit = store.get("limit", 30);
-  const left = counters ? limit - todayStats(counters).sticks : limit;
-  $("allowance").value = Math.max(1, Math.min(6, left));
-  $("leaveForm").style.display = "flex";
-};
-$("leaveGo").onclick = () => {
-  const n = Number($("allowance").value);
-  if (!Number.isInteger(n) || n < 1) return;
-  pendingTrip = n;
-  $("leaveForm").style.display = "none";
+  pendingTrip = remainingToday(store.get("limit", 30), counters ? todayStats(counters).sticks : 0);
   newChallenge();
 };
 $("check").onclick = async () => {
   if (Number($("answer").value) !== expected) { $("verdict").textContent = "Неверно. Новый пример."; setTimeout(newChallenge, 800); return; }
   if (Date.now() < waitUntil) { $("verdict").textContent = "Верно. Дождись таймера и нажми ещё раз."; return; }
   try {
-    if (pendingTrip) {
+    if (pendingTrip !== null) {
       store.set("trip", startTrip(counters, pendingTrip));
-      log(`trip started with ${pendingTrip} sticks`);
+      log(`trip started, allowance ${pendingTrip}`);
       pendingTrip = null;
     }
     render(await client.setLock(false));
